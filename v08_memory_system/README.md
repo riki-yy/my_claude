@@ -420,6 +420,7 @@ Full Compact + cursor atomic reset、单 Candidate index failure rollback、part
 - deterministic fallback 只是词面重合，不理解同义词、跨语言语义或复杂指代。
 - 重复检查只使用稳定 ID，以及规范化后的同类型正文/摘要相等；没有 Embedding，措辞差异较大的语义重复可能同时存在，等待低频 Consolidate 处理。
 - Memory Store 没有多进程并发写锁；V08 假设单 Runtime 进程同步写入当前版本目录。
+- Windows 保留文件内容的 flush/fsync、读回校验和原子替换，但跳过不受 os.open 支持的目录 fsync；不保证突然断电后最近的目录更新仍被保留。macOS/Linux 保留目录 fsync。
 - 单条 Store 的正文和索引是有顺序的两个原子文件替换，不是跨文件系统事务；可捕获的索引失败会回滚本次正文和 temp。进程在两次替换之间被强制终止仍可能留下需清理的 crash orphan，但不会留下索引指向缺失正文。
 - Consolidate 使用 snapshot + staging + rollback 提供第一版批量一致性，但不是数据库事务；进程在多文件整体替换的极窄窗口被强制终止时，需要依据 snapshot 人工检查恢复。
 - Recall context 不持久化。Main Agent Run 中断并 resume 时不会重新召回，也不会恢复当时的临时 Memory system context；这是 PLAN 明确规定的 V08 边界。

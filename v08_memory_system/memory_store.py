@@ -29,6 +29,9 @@ def _now() -> str:
 
 
 def _fsync_directory(path: Path) -> None:
+    # Windows cannot open directories through os.open; keep file fsync and replace.
+    if os.name == "nt":
+        return
     descriptor = os.open(path, os.O_RDONLY)
     try:
         os.fsync(descriptor)
