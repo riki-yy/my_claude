@@ -1,5 +1,10 @@
 .env
+.env.*
+!.env.example
 .DS_Store
+.venv/
+.python/
+.uv-cache/
 __pycache__/
 *.py[cod]
 .pytest_cache/

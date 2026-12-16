@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+.pytest_cache/
+baseline_hashes.json
+.tasks/
+state/
+logs/
+memory/
+tool_results/
+demo_runs/
