@@ -13,14 +13,14 @@ import time
 import uuid
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Callable
 from urllib.parse import quote
 
 from memory_pipeline import MemoryPipeline
 from memory_store import MemoryStore
 import task_tools
-from task_store import TaskError
+from task_store import TaskError, TaskStore
 
 
 def _configure_line_editing(readline_module: Any) -> None:
@@ -46,6 +46,7 @@ from dotenv import load_dotenv
 ROOT_DIR = Path(__file__).resolve().parent.parent
 LOG_DIR = Path(__file__).resolve().parent / "logs"
 STATE_DIR = Path(__file__).resolve().parent / "state"
+TASKS_ROOT = Path(__file__).resolve().parent / "tasks"
 TOOL_RESULTS_DIR = Path(__file__).resolve().parent / "tool_results"
 WORKSPACE_ROOT = Path(__file__).resolve().parent
 MEMORY_DIR = Path(__file__).resolve().parent / "memory"
@@ -61,8 +62,9 @@ SYSTEM = (
     "Python tests with 'python3.12 -m pytest', then give the final answer as soon as the "
     "requested result is verified. If a tool result contains PERMISSION_DENIED, do not "
     "try another tool or workaround unless the user explicitly requested an alternative; "
-    "explain the denial and finish the current task. For complex multi-step work, make "
-    "create durable tasks for independently verifiable deliverables. Create all tasks before "
+    "explain the denial and finish the current task. For complex multi-step work, "
+    "create durable tasks for independently verifiable deliverables. Creating a task only records work. "
+    "Create all tasks before "
     "adding dependencies with update_task. Use list_tasks and get_task to check current "
     "Session progress after recovery or compaction. Claim only unblocked tasks, complete "
     "only work you have verified, and reuse existing tasks rather than recreating them. "
@@ -1318,17 +1320,26 @@ def _authorize_tool(
     return allowed
 
 
-def _execute_tool(name: str, tool_input: dict[str, Any], *, session_id: str | None = None,
-                  tool_use_id: str | None = None) -> ToolResult:
+def _session_task_store(session_id: str) -> TaskStore:
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", session_id) or PureWindowsPath(session_id).is_reserved():
+        raise TaskError("invalid session_id for the task directory")
+    root = TASKS_ROOT.resolve()
+    task_dir = root / session_id
+    if task_dir.resolve() != task_dir or task_dir.is_symlink():
+        raise TaskError("Session task directory must stay within TASKS_ROOT")
+    return TaskStore(task_dir)
+
+
+def _execute_tool(name: str, tool_input: dict[str, Any], *,
+                  task_store: TaskStore | None = None) -> ToolResult:
     handler = TOOL_HANDLERS.get(name)
     if handler is None:
         return _error("UNKNOWN_TOOL", f"unknown tool: {name}")
-    token = task_tools.CONTEXT.set((session_id, tool_use_id))
+    token = task_tools.CONTEXT.set(task_store)
     try:
         return handler(tool_input)
     except TaskError as exc:
-        code = "IDEMPOTENCY_CONFLICT" if str(exc).startswith("IDEMPOTENCY_CONFLICT") else "TASK_ERROR"
-        return _error(code, redact(str(exc)).removeprefix(code + ": "))
+        return _error("TASK_ERROR", redact(str(exc)))
     except Exception as exc:
         return _error("TOOL_EXECUTION_ERROR", redact(str(exc)))
     finally:
@@ -1679,8 +1690,8 @@ def _finish_agent_loop(
     return result
 
 
-def _run_tool_call(tool_id, name, tool_input, logger, run_id, confirmation_fn, session_id):
-    """Use the existing lifecycle for normal calls and creation recovery alike."""
+def _run_tool_call(tool_id, name, tool_input, logger, run_id, confirmation_fn, task_store):
+    """Execute a tool through the existing hook and permission lifecycle."""
     tool_started = time.perf_counter()
     hook_context = {
         "logger": logger, "run_id": run_id, "tool_use_id": tool_id,
@@ -1692,7 +1703,7 @@ def _run_tool_call(tool_id, name, tool_input, logger, run_id, confirmation_fn, s
         hook_context["tool_result"] = _error("HOOK_ERROR", f"PreToolUse hook failed: {redact(str(exc))}")
     if "tool_result" not in hook_context:
         hook_context["tool_result"] = _execute_tool(
-            name, tool_input, session_id=session_id, tool_use_id=tool_id,
+            name, tool_input, task_store=task_store,
         )
     hook_context["duration_seconds"] = time.perf_counter() - tool_started
     try:
@@ -1718,10 +1729,15 @@ def agent_loop(
     start_round: int = 1,
     sleep_fn: Callable[[float], None] = time.sleep,
     system: str = SYSTEM,
+    task_store: TaskStore | None = None,
 ) -> dict[str, Any]:
     """Call the model until it produces no tool_use block or the run fails."""
     if client is None or MODEL is None:
         return {"status": "failed", "final_text": "", "rounds": 0, "error": "CONFIG_ERROR"}
+
+    if task_store is None:
+        session_id = runtime_state["session_id"] if runtime_state is not None else logger.session_id
+        task_store = _session_task_store(session_id)
 
     for round_number in range(start_round, max_rounds + 1):
         try:
@@ -1898,7 +1914,7 @@ def agent_loop(
             for tool_index, (tool_id, name, tool_input) in enumerate(validated_tools):
                 tool_result = _run_tool_call(
                     tool_id, name, tool_input, logger, run_id, confirmation_fn,
-                    runtime_state["session_id"] if runtime_state else logger.session_id,
+                    task_store,
                 )
                 tool_results.append(tool_result)
                 if runtime_state is not None and tool_index + 1 == len(validated_tools):
@@ -1978,6 +1994,7 @@ def run_once(
     runtime_state: dict[str, Any] | None = None,
     state_path: Path | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
+    task_store: TaskStore | None = None,
 ) -> dict[str, Any]:
     run_id = str(uuid.uuid4())
     recall_context = ""
@@ -2002,6 +2019,7 @@ def run_once(
         state_path=state_path,
         sleep_fn=sleep_fn,
         system=request_system,
+        task_store=task_store,
     )
     if result["status"] == "completed":
         _memory_after_completed_run(messages, runtime_state, state_path, logger, run_id)
@@ -2054,9 +2072,9 @@ def _trailing_tool_batch(
 
 def prepare_recovery_messages(
     state: dict[str, Any], logger: EventLogger | None = None,
-    state_path: Path | None = None, confirmation_fn: Callable[[str], str] = input,
+    state_path: Path | None = None,
 ) -> None:
-    """Pair durable calls/results; only create_task has safe identity-preserving replay."""
+    """Pair interrupted calls with error results without replaying tools."""
     validate_runtime_state(state)
     messages = state["messages"]
     batch = _trailing_tool_batch(messages)
@@ -2075,18 +2093,14 @@ def prepare_recovery_messages(
     uncertain = False
     logger = logger or EventLogger(state["session_id"], None)
     for index, tool_id in enumerate(missing_ids):
-        original = calls[tool_id]
-        if _value(original, "name") == "create_task":
-            _, name, tool_input = _validate_tool_use(original)
-            result = _run_tool_call(tool_id, name, tool_input, logger,
-                                    _current_run_id(state), confirmation_fn, state["session_id"])
-        else:
-            # Only the first unmatched call might have executed in this sequential
-            # runtime. Later calls could not start before its result checkpoint.
-            unknown = index == 0
-            uncertain = uncertain or unknown
-            result = _synthetic_tool_result(tool_id, INTERRUPTED_TOOL_OUTCOME_UNKNOWN
-                                            if unknown else TOOL_NOT_EXECUTED_AFTER_INTERRUPTION)
+        # The first unmatched call may have executed. Later calls could not
+        # start before its result checkpoint in the sequential runtime.
+        unknown = index == 0
+        uncertain = uncertain or unknown
+        explanation = INTERRUPTED_TOOL_OUTCOME_UNKNOWN if unknown else TOOL_NOT_EXECUTED_AFTER_INTERRUPTION
+        if unknown and _value(calls[tool_id], "name") == "create_task":
+            explanation += " Call list_tasks to check persisted tasks before deciding whether to create a new one."
+        result = _synthetic_tool_result(tool_id, explanation)
         result_content.append(result)
         if index + 1 == len(missing_ids):
             state["current_run"]["round"] += 1
@@ -2100,7 +2114,11 @@ def resume_run(
     logger: EventLogger,
     confirmation_fn: Callable[[str], str] = input,
     sleep_fn: Callable[[float], None] = time.sleep,
+    *,
+    task_store: TaskStore | None = None,
 ) -> dict[str, Any] | None:
+    if task_store is None:
+        task_store = _session_task_store(state["session_id"])
     run = state.get("current_run")
     if run is None or run["status"] in {"completed", "failed"}:
         return None
@@ -2119,7 +2137,7 @@ def resume_run(
         logger.emit("run.completed", run["run_id"], status="completed", rounds=run["round"],
                     error=None, final_result=summarize(final_text), message=summarize(final_text)["summary"])
         return {**result, "run_id": run["run_id"]}
-    prepare_recovery_messages(state, logger, state_path, confirmation_fn)
+    prepare_recovery_messages(state, logger, state_path)
     run["status"] = "running"
     logger.emit(
         "run.resumed",
@@ -2139,6 +2157,7 @@ def resume_run(
         state_path=state_path,
         start_round=max(1, run["round"]),
         sleep_fn=sleep_fn,
+        task_store=task_store,
     )
     if result["status"] == "completed":
         _memory_after_completed_run(
@@ -2192,6 +2211,11 @@ def cli(
         session_id = str(uuid.uuid4())
         state = new_runtime_state(session_id)
         state_path = Path(state_dir) / f"{session_id}.json"
+    try:
+        task_store = _session_task_store(session_id)
+    except (TaskError, OSError) as exc:
+        print(f"Task Store Error: {redact(str(exc))}", file=output)
+        return 3
     logger = EventLogger(session_id, LOG_DIR / f"{session_id}.jsonl", output)
     messages = state["messages"]
     if resume_path is None:
@@ -2214,6 +2238,7 @@ def cli(
                 state_path,
                 logger,
                 confirmation_fn=input_fn,
+                task_store=task_store,
             )
             if resumed and resumed["final_text"]:
                 print(f"Assistant> {resumed['final_text']}", file=output)
@@ -2231,6 +2256,7 @@ def cli(
                 confirmation_fn=input_fn,
                 runtime_state=state,
                 state_path=state_path,
+                task_store=task_store,
             )
             if result["final_text"]:
                 print(f"Assistant> {result['final_text']}", file=output)

@@ -1106,6 +1106,8 @@ def test_cli_normal_exit(monkeypatch, tmp_path, answer):
     assert [e["event_type"] for e in events] == [
         "session.started", "checkpoint.saved", "session.ended"
     ]
+    session_id = events[0]["session_id"]
+    assert (agent.TASKS_ROOT / session_id).is_dir()
 
 
 def test_cli_eof_and_keyboard_interrupt(monkeypatch, tmp_path):

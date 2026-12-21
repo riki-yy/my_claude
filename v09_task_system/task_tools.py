@@ -2,12 +2,10 @@
 import json
 from contextvars import ContextVar
 from dataclasses import asdict
-from pathlib import Path
 
 from task_store import TaskError, TaskStore
 
-STORE = TaskStore(Path(__file__).resolve().parent / ".tasks")
-CONTEXT = ContextVar("task_tool_context", default=(None, None))
+CONTEXT: ContextVar[TaskStore | None] = ContextVar("task_tool_store", default=None)
 
 
 def schema(name, description, properties, required):
@@ -34,10 +32,10 @@ def inputs(name, data):
     definition = next(t["input_schema"] for t in TOOLS if t["name"] == name)
     if not isinstance(data, dict) or not set(definition["required"]) <= set(data) or not set(data) <= set(definition["properties"]):
         raise TaskError("INVALID_TOOL_INPUT: missing or unknown fields")
-    session_id, _ = CONTEXT.get()
-    if not session_id:
-        raise TaskError("runtime Session context is required")
-    return session_id
+    store = CONTEXT.get()
+    if store is None:
+        raise TaskError("a bound Session task store is required")
+    return store
 
 
 def result(task):
@@ -45,36 +43,36 @@ def result(task):
 
 
 def run_create_task(data):
-    session = inputs("create_task", data)
-    return result(STORE.create_task(session, CONTEXT.get()[1], data["subject"], data.get("description", "")))
+    store = inputs("create_task", data)
+    return result(store.create_task(data["subject"], data.get("description", "")))
 
 
 def run_update_task(data):
-    session = inputs("update_task", data)
-    return result(STORE.update_task(session, data["task_id"], data["addBlockedBy"]))
+    store = inputs("update_task", data)
+    return result(store.update_task(data["task_id"], data["addBlockedBy"]))
 
 
 def run_list_tasks(data):
-    session = inputs("list_tasks", data)
+    store = inputs("list_tasks", data)
     tasks = [{"id": t.id, "subject": t.subject, "status": t.status, "owner": t.owner,
-              "blockedBy": t.blockedBy, "incomplete_dependencies": STORE.incomplete_dependencies(session, t.id)}
-             for t in STORE.list_tasks(session)]
+              "blockedBy": t.blockedBy, "incomplete_dependencies": store.incomplete_dependencies(t.id)}
+             for t in store.list_tasks()]
     return json.dumps(tasks, ensure_ascii=False), False, None
 
 
 def run_get_task(data):
-    session = inputs("get_task", data)
-    return result(STORE.get_task(session, data["task_id"]))
+    store = inputs("get_task", data)
+    return result(store.get_task(data["task_id"]))
 
 
 def run_claim_task(data):
-    session = inputs("claim_task", data)
-    return result(STORE.claim_task(session, data["task_id"], data.get("owner", "agent")))
+    store = inputs("claim_task", data)
+    return result(store.claim_task(data["task_id"], data.get("owner", "agent")))
 
 
 def run_complete_task(data):
-    session = inputs("complete_task", data)
-    task, unlocked = STORE.complete_task(session, data["task_id"], data.get("owner", "agent"))
+    store = inputs("complete_task", data)
+    task, unlocked = store.complete_task(data["task_id"], data.get("owner", "agent"))
     return json.dumps({**asdict(task), "unlocked": [asdict(t) for t in unlocked]}, ensure_ascii=False), False, None
 
 

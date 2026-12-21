@@ -1,5 +1,9 @@
 # V09 真实 API 验收记录
 
+## 历史记录：初版 V09
+
+以下记录对应 2026-12-16 的共享任务目录和创建重放实现。原始验证数据保留，当前设计和实测见本文末尾。
+
 执行时间：2026-12-16 18:26:58～18:31:07（Asia/Shanghai）。
 
 命令：`v09_task_system/.venv/Scripts/python.exe v09_task_system/demo_cases.py`，退出码 0。
@@ -53,3 +57,19 @@ Session：`55eab778-a27d-403d-95d6-68f3e0c1fb50`。
 最终实际输出：`281 passed, 2 skipped in 7.62s`。两个 skip 是本机缺少 Windows 符号链接权限的既有回归测试，未声称通过。
 
 TaskStore 为顺序单 Runtime 设计，创建幂等仅覆盖同 Session 的原始 tool_use_id；新模型调用 ID 不承担业务去重。创建文件的原子排他发布需要支持硬链接的文件系统。完整限制见 README。
+
+## Session 目录调整后的真实 API 验收
+
+执行时间为 2026-12-21 08:44:33～08:48:18 UTC，模型为 `deepseek-ai/DeepSeek-V4-Flash`。从仓库根目录运行 `v09_task_system/.venv/Scripts/python.exe v09_task_system/demo_cases.py`，退出码为 0。证据目录包含四个独立 Session 任务目录，八个 Task JSON 的字段均为六字段格式。[原始结果](demo_runs/20261221T084433Z/results.json)
+
+| 案例 | 实测结果 |
+|---|---|
+| 创建、依赖与解锁 | PASS。创建三个任务并建立两条依赖。提前认领被拒绝，完成前置任务后两次解锁，最终全部完成。 |
+| Session 目录隔离 | PASS。两个 Session 的列表各只返回一个本地任务，恢复 A 后仍然如此。尝试用 B 的任务 ID 查询、更新、认领和完成均失败，两个目录的任务保持原状。 |
+| 创建结果缺失后的恢复 | PASS。第三个任务落盘后注入 KeyboardInterrupt，原调用没有 Tool Result。恢复时补充未知结果和 `list_tasks` 提示，模型查询原任务并完成原 Run。三个任务 ID 完全一致，原创建调用只执行一次。 |
+
+- 依赖案例 Session 为 `d08f4b0a-4d01-4e97-9870-f6be8942e4b9`。任务 ID 为 `task_5e138fe4`, `task_d7571774`, `task_f7174a6e`。
+- 隔离案例 Session 分别为 `9738b83d-d9b1-48d2-8561-ffda9bb0bc59`, `f9433b06-585f-40a4-9e52-6bf88c759ad4`。任务 ID 分别为 `task_a54f25a0`, `task_f49b26bb`。
+- 恢复案例 Session 为 `1e8ce8a6-c389-4a78-9f35-f1d02841b28e`，Run 为 `501e9c6a-3050-4591-ae57-c3270d3217ef`。中断的 Anthropic 调用 ID 为 `01a297c8516f3b31b168cdfaaf1e641a`，已落盘的任务为 `task_d7480093`。恢复后的消息配对校验通过。
+
+中断通过 Hook 注入，验证的是任务文件已提交、Tool Result 尚未记录的窗口。自动回归最终结果为 `277 passed, 2 skipped in 7.95s`。两个跳过项为当前 Windows 环境缺少权限的符号链接测试。
