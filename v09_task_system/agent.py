@@ -329,7 +329,7 @@ def validate_runtime_state(value: Any) -> dict[str, Any]:
         or cursor >= len(value["messages"])
     ):
         raise StateLoadError("last_memory_message_index is invalid")
-    validate_persisted_message_protocol(value["messages"], current_run)
+    _missing_tool_result_batches(value["messages"])
     restored = _jsonable(value)
     restored.setdefault("updated_at", None)
     return restored
@@ -808,15 +808,6 @@ def _validate_tool_use(block: Any) -> tuple[str, str, dict[str, Any]]:
 
 ToolResult = tuple[str, bool, str | None]
 
-INTERRUPTED_TOOL_OUTCOME_UNKNOWN = (
-    "INTERRUPTED_TOOL_OUTCOME_UNKNOWN: The process was interrupted while this "
-    "tool call may have been executing. Runtime cannot determine whether it "
-    "produced a side effect. This is not confirmation of success or failure."
-)
-TOOL_NOT_EXECUTED_AFTER_INTERRUPTION = (
-    "TOOL_NOT_EXECUTED_AFTER_INTERRUPTION: Runtime did not execute this tool "
-    "call because the process was interrupted before it started."
-)
 
 
 def _error(code: str, message: str) -> ToolResult:
@@ -858,11 +849,11 @@ def _split_tool_result_content(
     return results, text_blocks
 
 
-def validate_persisted_message_protocol(
+def _missing_tool_result_batches(
     messages: list[dict[str, Any]],
-    current_run: dict[str, Any] | None,
-) -> None:
-    """Allow one durable trailing partial batch, but reject malformed persisted pairings."""
+) -> list[tuple[int, bool, list[dict[str, Any]]]]:
+    """Plan repairs for recoverable gaps and reject invalid recorded pairings."""
+    repairs = []
     consumed_result_messages: set[int] = set()
     for index, message in enumerate(messages):
         if message.get("role") != "assistant":
@@ -876,36 +867,30 @@ def validate_persisted_message_protocol(
             raise StateLoadError("assistant tool_use ids must be non-empty and unique")
 
         result_index = index + 1
-        if result_index < len(messages):
-            result_message = messages[result_index]
-            if result_message.get("role") != "user" or not isinstance(
-                result_message.get("content"), list
-            ):
-                raise StateLoadError(
-                    "tool_use must be followed immediately by a user content-block message"
-                )
+        result_message = messages[result_index] if result_index < len(messages) else {}
+        content = result_message.get("content")
+        has_results = result_message.get("role") == "user" and isinstance(content, list) and (
+            not content or any(_value(block, "type") == "tool_result" for block in content)
+        )
+        if has_results:
             try:
-                results, text_blocks = _split_tool_result_content(result_message["content"])
+                results, text_blocks = _split_tool_result_content(content)
             except ValueError as exc:
                 raise StateLoadError(str(exc)) from exc
             consumed_result_messages.add(result_index)
         else:
             results, text_blocks = [], []
 
-        result_ids = [_value(block, "tool_use_id") for block in results]
-        if result_ids != tool_use_ids[: len(result_ids)]:
-            raise StateLoadError("tool_result ids must be an ordered prefix of tool_use ids")
-        if len(result_ids) == len(tool_use_ids):
-            continue
-
-        batch_end = result_index if result_index < len(messages) else index
-        if batch_end != len(messages) - 1:
-            raise StateLoadError("only the trailing tool batch may be incomplete")
-        if current_run is None or current_run["status"] not in {"running", "interrupted"}:
-            raise StateLoadError("a completed or failed run cannot contain an incomplete tool batch")
-        if text_blocks:
-            raise StateLoadError("an incomplete tool batch cannot contain trailing text blocks")
-
+        by_id = {_value(block, "tool_use_id"): block for block in results}
+        expected_ids = [tool_id for tool_id in tool_use_ids if tool_id in by_id]
+        if list(by_id) != expected_ids or len(by_id) != len(results):
+            raise StateLoadError("tool_result ids must be a unique ordered subset of tool_use ids")
+        if len(by_id) < len(tool_use_ids):
+            repaired = [
+                by_id[tool_id] if tool_id in by_id else _synthetic_tool_result(tool_id)
+                for tool_id in tool_use_ids
+            ]
+            repairs.append((result_index, not has_results, repaired + text_blocks))
 
     for index, message in enumerate(messages):
         content = message.get("content")
@@ -914,6 +899,7 @@ def validate_persisted_message_protocol(
         if any(_value(block, "type") == "tool_result" for block in content):
             if index not in consumed_result_messages:
                 raise StateLoadError("orphan tool_result message")
+    return repairs
 
 
 def validate_llm_message_protocol(messages: list[dict[str, Any]]) -> None:
@@ -940,11 +926,14 @@ def validate_llm_message_protocol(messages: list[dict[str, Any]]) -> None:
             raise ValueError("tool_result ids must exactly match the preceding tool_use ids")
 
 
-def _synthetic_tool_result(tool_use_id: str, content: str) -> dict[str, Any]:
+INTERRUPTED_TOOL_OUTCOME_UNKNOWN = "工具调用未能正常完成，执行结果未知。"
+
+
+def _synthetic_tool_result(tool_use_id: str) -> dict[str, Any]:
     return {
         "type": "tool_result",
         "tool_use_id": tool_use_id,
-        "content": content,
+        "content": INTERRUPTED_TOOL_OUTCOME_UNKNOWN,
         "is_error": True,
     }
 
@@ -2042,32 +2031,22 @@ Inspect only the state directly relevant to that interrupted tool, reconcile the
 Do not re-scan unrelated workspace state.
 </recovery>"""
 
-def _recovery_blocks(state, *, uncertain_tool=False):
-    blocks = [{"type": "text", "text": COMMON_RECOVERY_CONTEXT}]
-    if uncertain_tool:
-        blocks.append({"type": "text", "text": UNCERTAIN_TOOL_RECOVERY_CONTEXT})
-    return blocks
-
-
-def _trailing_tool_batch(
+def _apply_tool_result_repairs(
     messages: list[dict[str, Any]],
-) -> tuple[list[str], list[dict[str, Any]]] | None:
-    if not messages:
-        return None
-    assistant_index = len(messages) - 1
-    result_content: list[dict[str, Any]] | None = None
-    if messages[-1].get("role") == "user" and isinstance(messages[-1].get("content"), list):
-        assistant_index -= 1
-        result_content = messages[-1]["content"]
-    if assistant_index < 0 or messages[assistant_index].get("role") != "assistant":
-        return None
-    tool_use_ids = _tool_use_ids(messages[assistant_index].get("content"))
-    if not tool_use_ids:
-        return None
-    if result_content is None:
-        result_content = []
-        messages.append({"role": "user", "content": result_content})
-    return tool_use_ids, result_content
+    repairs: list[tuple[int, bool, list[dict[str, Any]]]],
+) -> list[dict[str, Any]]:
+    repaired = messages.copy()
+    for index, insert, content in reversed(repairs):
+        if insert:
+            repaired.insert(index, {"role": "user", "content": content})
+        else:
+            repaired[index] = {**repaired[index], "content": content}
+    return repaired
+
+
+def recover_missing_tool_results(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return a complete history without modifying messages or executing tools."""
+    return _apply_tool_result_repairs(messages, _missing_tool_result_batches(messages))
 
 
 def prepare_recovery_messages(
@@ -2077,35 +2056,42 @@ def prepare_recovery_messages(
     """Pair interrupted calls with error results without replaying tools."""
     validate_runtime_state(state)
     messages = state["messages"]
-    batch = _trailing_tool_batch(messages)
-    if batch is None:
-        messages.append({"role": "user", "content": _recovery_blocks(state)})
+    repairs = _missing_tool_result_batches(messages)
+    if not repairs:
         return
-    tool_use_ids, result_content = batch
-    recorded_results, text_blocks = _split_tool_result_content(result_content)
-    recorded_ids = [_value(block, "tool_use_id") for block in recorded_results]
-    if recorded_ids != tool_use_ids[:len(recorded_ids)]:
-        raise StateLoadError("partial tool results must be an ordered prefix of tool uses")
-    missing_ids = tool_use_ids[len(recorded_ids):]
-    if missing_ids and text_blocks:
-        raise StateLoadError("an incomplete tool batch cannot contain trailing text blocks")
-    calls = { _value(b, "id"): b for b in messages[-2]["content"] if _value(b, "type") == "tool_use" }
-    uncertain = False
-    logger = logger or EventLogger(state["session_id"], None)
-    for index, tool_id in enumerate(missing_ids):
-        # The first unmatched call may have executed. Later calls could not
-        # start before its result checkpoint in the sequential runtime.
-        unknown = index == 0
-        uncertain = uncertain or unknown
-        explanation = INTERRUPTED_TOOL_OUTCOME_UNKNOWN if unknown else TOOL_NOT_EXECUTED_AFTER_INTERRUPTION
-        if unknown and _value(calls[tool_id], "name") == "create_task":
-            explanation += " Call list_tasks to check persisted tasks before deciding whether to create a new one."
-        result = _synthetic_tool_result(tool_id, explanation)
-        result_content.append(result)
-        if index + 1 == len(missing_ids):
-            state["current_run"]["round"] += 1
-        checkpoint(state, state_path, logger, "tool_result.recorded")
-    result_content.extend(_recovery_blocks(state, uncertain_tool=uncertain))
+    repaired = _apply_tool_result_repairs(messages, repairs)
+    snapshot = {**state, "messages": repaired}
+    cursor = state["last_memory_message_index"]
+    if cursor is not None:
+        snapshot["last_memory_message_index"] = cursor + sum(
+            insert and index <= cursor for index, insert, _ in repairs
+        )
+    index, insert, _ = repairs[-1]
+    batch_end = index - 1 if insert else index
+    run = state["current_run"]
+    if run and run["status"] in {"running", "interrupted"} and batch_end == len(messages) - 1:
+        snapshot["current_run"] = {**run, "round": run["round"] + 1}
+    validate_llm_message_protocol(repaired)
+    checkpoint(snapshot, state_path, logger or EventLogger(state["session_id"], None), "tool_result.recorded")
+    messages[:] = repaired
+    state.update(snapshot, messages=messages)
+
+
+def _append_recovery_context(messages: list[dict[str, Any]]) -> None:
+    last = messages[-1] if messages else {}
+    content = last.get("content")
+    blocks = [{"type": "text", "text": COMMON_RECOVERY_CONTEXT}]
+    if last.get("role") == "user" and isinstance(content, list):
+        if any(
+            _value(block, "type") == "tool_result"
+            and _value(block, "is_error") is True
+            and _value(block, "content") == INTERRUPTED_TOOL_OUTCOME_UNKNOWN
+            for block in content
+        ):
+            blocks.append({"type": "text", "text": UNCERTAIN_TOOL_RECOVERY_CONTEXT})
+        content.extend(block for block in blocks if block not in content)
+    else:
+        messages.append({"role": "user", "content": blocks})
 
 
 def resume_run(
@@ -2117,6 +2103,7 @@ def resume_run(
     *,
     task_store: TaskStore | None = None,
 ) -> dict[str, Any] | None:
+    prepare_recovery_messages(state, logger, state_path)
     if task_store is None:
         task_store = _session_task_store(state["session_id"])
     run = state.get("current_run")
@@ -2137,7 +2124,7 @@ def resume_run(
         logger.emit("run.completed", run["run_id"], status="completed", rounds=run["round"],
                     error=None, final_result=summarize(final_text), message=summarize(final_text)["summary"])
         return {**result, "run_id": run["run_id"]}
-    prepare_recovery_messages(state, logger, state_path)
+    _append_recovery_context(state["messages"])
     run["status"] = "running"
     logger.emit(
         "run.resumed",

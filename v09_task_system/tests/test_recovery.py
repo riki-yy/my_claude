@@ -1,3 +1,4 @@
+import copy
 import json
 
 import pytest
@@ -21,6 +22,11 @@ def state_for(*calls):
 
 def call(tool_id, name="create_task", **data):
     return {"type": "tool_use", "id": tool_id, "name": name, "input": data}
+
+
+def unknown_result(tool_id):
+    return {"type": "tool_result", "tool_use_id": tool_id, "is_error": True,
+            "content": "工具调用未能正常完成，执行结果未知。"}
 
 
 @pytest.mark.parametrize("crash_point", ["after_task_write", "before_result_save"])
@@ -58,8 +64,7 @@ def test_create_survives_task_commit_before_result_checkpoint(runtime, tmp_path,
     results = {b["tool_use_id"]: b for m in agent._jsonable(restored["messages"])
                if isinstance(m["content"], list) for b in m["content"] if b.get("type") == "tool_result"}
     unknown = results["original-use"]
-    assert unknown["is_error"] and agent.INTERRUPTED_TOOL_OUTCOME_UNKNOWN in unknown["content"]
-    assert "list_tasks" in unknown["content"]
+    assert unknown == unknown_result("original-use")
     assert [t["id"] for t in json.loads(results["inventory"]["content"])] == [original.id]
     agent.validate_llm_message_protocol(agent.load_state(path)["messages"])
 
@@ -70,7 +75,7 @@ def test_recovery_does_not_create_when_original_call_never_executed(runtime, tmp
     agent.prepare_recovery_messages(state, logger, tmp_path / "state.json")
     assert agent._session_task_store("session-1").list_tasks() == []
     result = state["messages"][-1]["content"][0]
-    assert result["is_error"] and "list_tasks" in result["content"]
+    assert result == unknown_result("original")
     agent.validate_llm_message_protocol(state["messages"])
 
 
@@ -82,21 +87,16 @@ def test_batch_restart_preserves_recorded_results_and_does_not_replay_unknown_to
     unknown_file.write_text("already applied")
     state = state_for(call("recorded", subject="first"),
                       call("unknown", "write_file", path="output.txt", content="replace"),
-                      call("later", "bash", command="exit 1"),
                       call("creation", subject="second"))
     recorded = {"type": "tool_result", "tool_use_id": "recorded", "content": json.dumps({"id": first.id})}
     state["messages"].append({"role": "user", "content": [recorded.copy()]})
     def fail(_):
         raise AssertionError("must never replay unknown tool")
     monkeypatch.setitem(agent.TOOL_HANDLERS, "write_file", fail)
-    monkeypatch.setitem(agent.TOOL_HANDLERS, "bash", fail)
     monkeypatch.setitem(agent.TOOL_HANDLERS, "create_task", fail)
     agent.prepare_recovery_messages(state, logger, tmp_path / "state.json")
     results = state["messages"][-1]["content"]
-    assert results[0] == recorded
-    assert results[1]["content"] == agent.INTERRUPTED_TOOL_OUTCOME_UNKNOWN
-    assert results[2]["content"] == agent.TOOL_NOT_EXECUTED_AFTER_INTERRUPTION
-    assert results[3]["is_error"] and results[3]["content"] == agent.TOOL_NOT_EXECUTED_AFTER_INTERRUPTION
+    assert results == [recorded, unknown_result("unknown"), unknown_result("creation")]
     assert unknown_file.read_text() == "already applied"
     assert store.list_tasks() == [first]
     agent.validate_llm_message_protocol(state["messages"])
@@ -105,11 +105,90 @@ def test_batch_restart_preserves_recorded_results_and_does_not_replay_unknown_to
     assert store.list_tasks() == [first]
 
 
-def test_unmatched_first_tool_is_unknown_without_phase_markers(runtime):
+@pytest.mark.parametrize("status", ["interrupted", "completed", "failed"])
+def test_recovery_repairs_earlier_batches_and_preserves_memory_cursor(runtime, tmp_path, status):
     _, logger = runtime
-    state = state_for(call("u", "bash", command="something"))
-    agent.prepare_recovery_messages(state, logger)
-    assert state["messages"][-1]["content"][0]["content"] == agent.INTERRUPTED_TOOL_OUTCOME_UNKNOWN
+    state = state_for(call("A", "read_file"))
+    recorded = {"type": "tool_result", "tool_use_id": "C", "content": "real"}
+    text = {"type": "text", "text": "follow-up"}
+    state["messages"].extend([
+        {"role": "user", "content": "next turn"},
+        {"role": "assistant", "content": [call("B"), call("C"), call("D")]},
+        {"role": "user", "content": [recorded, text]},
+        {"role": "assistant", "content": "earlier response"},
+    ])
+    state["current_run"].update(status=status, round=3)
+    state["last_memory_message_index"] = 5
+    path = tmp_path / "state.json"
+    agent.save_state(state, path)
+    state = agent.load_state(path)
+    before = copy.deepcopy(state["messages"])
+    repaired = agent.recover_missing_tool_results(state["messages"])
+    assert state["messages"] == before
+    assert repaired == [
+        *before[:2], {"role": "user", "content": [unknown_result("A")]}, *before[2:4],
+        {"role": "user", "content": [unknown_result("B"), recorded, unknown_result("D"), text]},
+        before[5],
+    ]
+    agent.prepare_recovery_messages(state, logger, path)
+    persisted = agent.load_state(path)
+    assert persisted["messages"] == repaired
+    assert persisted["last_memory_message_index"] == 6
+    assert persisted["current_run"]["round"] == 3
+    agent.validate_llm_message_protocol(persisted["messages"])
+
+
+def test_recovery_checkpoint_is_idempotent_and_new_model_tool_call_runs(runtime, tmp_path, monkeypatch):
+    scripted, logger = runtime
+    state = agent.new_runtime_state("session-1")
+    path = tmp_path / "state.json"
+    calls = []
+
+    def read_file(tool_input):
+        calls.append(tool_input["path"])
+        return "file contents", False, None
+
+    monkeypatch.setitem(agent.TOOL_HANDLERS, "read_file", read_file)
+    checkpoint = agent.checkpoint
+
+    def crash_before_tool(state, path, logger, reason):
+        checkpoint(state, path, logger, reason)
+        if reason == "assistant.message_appended":
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(agent, "checkpoint", crash_before_tool)
+    scripted.responses[:] = [response(block("tool_use", id="original", name="read_file",
+                                            input={"path": "test.py"}))]
+    with pytest.raises(KeyboardInterrupt):
+        agent.run_once(state["messages"], "read test.py", logger, runtime_state=state, state_path=path)
+    monkeypatch.setattr(agent, "checkpoint", checkpoint)
+    assert calls == []
+
+    first_restart = agent.load_state(path)
+    assert first_restart["messages"][-1]["role"] == "assistant"
+    agent.prepare_recovery_messages(first_restart, logger, path)
+    assert first_restart["messages"][-1]["content"] == [unknown_result("original")]
+    assert first_restart["current_run"]["round"] == 2
+    before = path.read_bytes(), logger.log_path.read_bytes()
+
+    second_restart = agent.load_state(path)
+    agent.prepare_recovery_messages(second_restart, logger, path)
+    assert second_restart == first_restart
+    assert (path.read_bytes(), logger.log_path.read_bytes()) == before
+    assert calls == []
+
+    scripted.responses[:] = [
+        response(block("tool_use", id="retry-from-model", name="read_file", input={"path": "test.py"})),
+        response(block("text", text="done")),
+    ]
+    assert agent.resume_run(second_restart, path, logger)["status"] == "completed"
+    assert calls == ["test.py"]
+    final_history = agent.load_state(path)["messages"]
+    assert final_history[2]["content"][0] == unknown_result("original")
+    assert final_history[4]["content"] == [
+        {"type": "tool_result", "tool_use_id": "retry-from-model", "content": "file contents"},
+    ]
+    agent.validate_llm_message_protocol(final_history)
 
 
 def test_checkpoint_reasons_and_each_snapshot_is_loadable(runtime, tmp_path, monkeypatch):

@@ -101,15 +101,20 @@ State 使用 `schema_version=2`，保留 session_id、messages、current_run、i
 
 ## 9. Resume 与未知结果
 
-`--resume state/<session_id>.json` 先校验结构和 Tool Use/Tool Result 协议，恢复同一个 Run ID 与 round。
+`--resume state/<session_id>.json` 校验 State 结构后扫描完整消息历史。遇到缺失结果时，在对应 Assistant 消息后的 User 结果消息中按调用顺序补齐，保留已记录的 Tool Result。补偿使用原始 Tool Use ID，统一设置 `is_error=true`，内容为「工具调用未能正常完成，执行结果未知。」。
 
-已记录 Tool Result 的调用不再执行。对末尾批次逐个补齐缺失结果：
+恢复流程通过一次 Checkpoint 持久化这批补偿。末尾未完成的工具批次补齐后推进一轮，历史中插入消息时同步更新 Memory cursor。再次恢复同一份消息历史不会写入重复补偿或触发补偿 Checkpoint。
 
-1. 第一个没有结果的调用可能已产生副作用。补充 `INTERRUPTED_TOOL_OUTCOME_UNKNOWN` 错误结果，要求模型先核实相关状态。
-2. 若未知调用是 `create_task`，错误会明确提示模型先用 `list_tasks` 检查当前已持久化的任务，再决定是否需要创建。
-3. 后续调用按顺序执行语义补充 `TOOL_NOT_EXECUTED_AFTER_INTERRUPTION`。恢复过程只补结果，不执行这些工具。
+模型请求前仍严格校验 Anthropic Messages 配对。Runtime 不自动执行这些调用，由模型根据未知结果决定如何继续。例如，模型可以先用 `list_tasks` 检查已有规划记录。已保存最终 Assistant 文本但未提交 Run completed 时，恢复会直接提交完成。
 
-补齐合法 Anthropic 消息配对，再继续模型请求。已保存最终 Assistant 文本但未提交 Run completed 时，直接提交完成，不再次调用主模型。恢复过程中的结果也逐个保存，二次中断仍可继续。
+从 V09 目录运行 `python tests/probe_recovery_api.py` 可向当前配置的 Messages API 发送补偿前后的合成历史。2026-12-21 使用 SiliconFlow 上的 `deepseek-ai/DeepSeek-V4-Flash` 实测，两次均返回 HTTP 200。
+
+| 请求 | Message ID | 实际响应 |
+|---|---|---|
+| 含孤立 Tool Use | `msg_wxZVZHi235Mj6yfWpGm7kSM6` | `stop_reason=tool_use`，模型发出 `read_file` 调用 |
+| 补齐错误 Tool Result | `msg_fKwTSxFZXY8qFkJvgY9fqt7X` | `stop_reason=end_turn`，「工具执行结果未知，我无法确认 test.py 的内容。」 |
+
+该端点接受了这份不完整历史。本地协议测试另行验证 Agent Loop 会在发送前拦截缺失配对，并允许修复后的历史通过。探针仅发送合成历史，模型返回的工具调用没有被执行。
 
 ## 10. Compact 与 Memory
 

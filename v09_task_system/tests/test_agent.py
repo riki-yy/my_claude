@@ -1678,7 +1678,7 @@ def test_pairing_preflight_allows_complete_multi_tool_results_followed_by_text(r
                     {"type": "tool_use", "id": "B", "name": "read_file", "input": {}},
                 ]},
                 {"role": "user", "content": [
-                    {"type": "tool_result", "tool_use_id": "B", "content": "wrong"},
+                    {"type": "tool_result", "tool_use_id": "foreign", "content": "wrong"},
                 ]},
             ],
             "running",
@@ -1705,7 +1705,7 @@ def test_pairing_preflight_allows_complete_multi_tool_results_followed_by_text(r
                 ]},
                 {"role": "user", "content": [
                     {"type": "tool_result", "tool_use_id": "A", "content": "a"},
-                    {"type": "text", "text": "partial cannot have text"},
+                    {"type": "tool_result", "tool_use_id": "A", "content": "duplicate"},
                 ]},
             ],
             "interrupted",
@@ -1718,6 +1718,7 @@ def test_pairing_preflight_allows_complete_multi_tool_results_followed_by_text(r
                     {"type": "tool_use", "id": "B", "name": "read_file", "input": {}},
                 ]},
                 {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "B", "content": "b"},
                     {"type": "tool_result", "tool_use_id": "A", "content": "a"},
                 ]},
             ],
@@ -1750,7 +1751,7 @@ def test_cli_invalid_persisted_pairing_uses_state_load_failure_path(
             {"type": "tool_use", "id": "B", "name": "read_file", "input": {}},
         ]},
         {"role": "user", "content": [
-            {"type": "tool_result", "tool_use_id": "B", "content": "wrong"},
+            {"type": "tool_result", "tool_use_id": "foreign", "content": "wrong"},
         ]},
     ]
     path = tmp_path / "invalid.json"

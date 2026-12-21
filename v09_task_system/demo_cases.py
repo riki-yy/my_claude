@@ -154,8 +154,7 @@ def main():
         assert restored["session_id"] == state["session_id"]
         calls = list(tool_results(restored, "create_task"))
         unknown, = [r for r in calls if r["tool_use_id"] == interrupted[0]]
-        assert unknown["is_error"] and agent.INTERRUPTED_TOOL_OUTCOME_UNKNOWN in unknown["content"]
-        assert "list_tasks" in unknown["content"]
+        assert unknown["is_error"] and unknown["content"] == agent.INTERRUPTED_TOOL_OUTCOME_UNKNOWN
         recovered_listings = list(tool_results(restored, "list_tasks"))
         assert recovered_listings and any(
             {t["id"] for t in json.loads(r["content"])} == {t.id for t in before}
