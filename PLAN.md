@@ -114,10 +114,11 @@ tests/
 统一使用方式：
 
 ```bash
-pip install -r requirements.txt
 python agent.py
 python -m pytest -q
 ```
+
+先进入对应版本目录，运行与测试使用同一个 `python`。已有依赖直接复用，不需要每次创建环境或安装依赖；确实缺包时先检查并告知用户，经确认后再安装。历史测试记录保留当时的原始命令。
 
 每版 README 必须记录：
 

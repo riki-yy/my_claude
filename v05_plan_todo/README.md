@@ -85,13 +85,14 @@ render 逐项完整保留原始 `content`，不摘要、不改写、不截断，
 
 ## 使用方式
 
+使用已经安装依赖的 `python`，进入版本目录后直接运行；不需要每次创建环境或安装依赖，缺包时先检查并向用户确认。
+
 在项目根目录准备共享 `.env`，然后：
 
 ```bash
 cd v05_plan_todo
-python3.12 -m pip install -r requirements.txt
-python3.12 -m pytest -q
-python3.12 agent.py
+python -m pytest -q
+python agent.py
 ```
 
 CLI 每个 session 写入 `logs/<session_id>.jsonl`。Todo State 只存在于当前 Python 进程，退出后不会恢复。

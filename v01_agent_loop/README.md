@@ -32,15 +32,14 @@ MODEL_ID=...
 
 程序严格沿用本机 `learn-claude-code` 的接入方式：Anthropic Python SDK、Messages API、`ANTHROPIC_API_KEY`、`ANTHROPIC_BASE_URL` 和 `MODEL_ID`。根目录 `.env.example` 同步列出了参考项目当前提供的 Anthropic、MiniMax、GLM、Kimi 和 DeepSeek 配置示例。`ANTHROPIC_BASE_URL` 指向实现 Anthropic Messages 协议的 endpoint，因此实际模型不一定是 Claude。
 
-使用系统 Python 3.12，不要求虚拟环境：
+使用已安装依赖的 Python 3.12，进入版本目录后直接运行：
 
 ```bash
 cd v01_agent_loop
-python3.12 -m pip install -r requirements.txt
-python3.12 agent.py
+python agent.py
 ```
 
-如果系统 Python 由包管理器保护，安装命令可能需要用户明确选择 `--break-system-packages`；项目不会自动修改全局环境。
+不需要每次创建环境或安装依赖。确实缺包时先检查当前 Python 环境，告知用户并取得安装确认。
 
 输入 `exit`、`quit`、空行或 EOF 结束 session。若要验证工具，可明确要求模型“使用 echo 工具重复一段非敏感文字”。
 
@@ -50,7 +49,7 @@ CLI 使用 Python 标准 `readline`（macOS Python 通常由 `libedit` 提供）
 
 ```bash
 cd v01_agent_loop
-python3.12 -m pytest -q
+python -m pytest -q
 ```
 
 pytest 不调用真实 API，也不读取根目录 `.env`。测试直接替换 `client.messages.create`，用按顺序返回 Anthropic 风格响应的 Fake Model 验证正常、工具错误、模型错误、协议错误、最大轮次、CLI 和日志。

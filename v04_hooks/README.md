@@ -37,13 +37,14 @@ LLM tool_use
 
 ## 使用方式
 
+使用已经安装依赖的 `python`，进入版本目录后直接运行；不需要每次创建环境或安装依赖，缺包时先检查并向用户确认。
+
 在项目根目录准备共享 `.env`，然后：
 
 ```bash
 cd v04_hooks
-python3.12 -m pip install -r requirements.txt
-python3.12 -m pytest -q
-python3.12 agent.py
+python -m pytest -q
+python agent.py
 ```
 
 CLI 每个 session 写入 `logs/<session_id>.jsonl`。日志内容与终端来自同一次 `EventLogger.emit()`，不记录完整模型 prompt 或完整工具输出；参数、结果和异常经过摘要与脱敏。

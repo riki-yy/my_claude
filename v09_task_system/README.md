@@ -124,18 +124,17 @@ State 使用 `schema_version=2`，保留 session_id、messages、current_run、i
 
 ## 11. 安装与运行
 
-使用 Python 3.12，确保 `python` 命令指向该版本，不要求虚拟环境。在仓库根目录准备共享 `.env`，然后执行：
+使用已经安装依赖的 Python 3.12，在仓库根目录准备共享 `.env`，然后进入版本目录直接运行。不需要每次创建环境或安装依赖，缺包时先检查并向用户确认。
 
 ```powershell
 cd v09_task_system
-python -m pip install -r requirements.txt
 python agent.py
 python agent.py --resume state/<session_id>.json
 python -m pytest tests -q -p no:cacheprovider
 python demo_cases.py
 ```
 
-macOS/Linux 若使用 `python3.12` 命令，将上述命令中的 `python` 替换为 `python3.12`。仍读取仓库根 `.env` 的 `ANTHROPIC_API_KEY`、`MODEL_ID`、可选 `ANTHROPIC_BASE_URL`，不更改现有配置约定。CLI 的 shell 工具沿用宿主 shell，命令需符合当前系统；自动测试改用便携的 Python 子进程命令。
+运行、测试和 Demo 使用同一个 `python`。仍读取仓库根 `.env` 的 `ANTHROPIC_API_KEY`、`MODEL_ID`、可选 `ANTHROPIC_BASE_URL`，不更改现有配置约定。CLI 的 shell 工具沿用宿主 shell，命令需符合当前系统；自动测试使用便携的 Python 子进程命令。
 
 ## 12. 自动测试实际记录
 

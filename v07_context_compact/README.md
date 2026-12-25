@@ -4,14 +4,15 @@ V07 在 V06 已验收的 Agent Loop、Tool Runtime、Permission、Hooks、Todo�
 
 ## 启动与测试
 
+使用已经安装依赖的 `python`，进入版本目录后直接运行；不需要每次创建环境或安装依赖，缺包时先检查并向用户确认。
+
 ```bash
 cd v07_context_compact
-python3.12 -m pip install -r requirements.txt
-python3.12 -m pytest -q
-python3.12 agent.py
+python -m pytest -q
+python agent.py
 ```
 
-恢复方式仍为 `python3.12 agent.py --resume state/<session_id>.json`。
+恢复方式仍为 `python agent.py --resume state/<session_id>.json`。
 
 ## 请求前流水线
 

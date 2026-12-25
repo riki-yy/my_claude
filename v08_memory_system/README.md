@@ -8,19 +8,20 @@ V08 不实现 Vector DB、Embedding、RAG、Memory Graph、importance score、TT
 
 ## 启动与测试
 
+使用已经安装依赖的 `python`，进入版本目录后直接运行；不需要每次创建环境或安装依赖，缺包时先检查并向用户确认。
+
 在项目根目录准备共享 `.env`，然后：
 
 ```bash
 cd v08_memory_system
-python3.12 -m pip install -r requirements.txt
-python3.12 -m pytest -q
-python3.12 agent.py
+python -m pytest -q
+python agent.py
 ```
 
 恢复方式继续沿用 V06/V07：
 
 ```bash
-python3.12 agent.py --resume state/<session_id>.json
+python agent.py --resume state/<session_id>.json
 ```
 
 Memory Store 固定在当前版本目录：

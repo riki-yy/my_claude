@@ -9,19 +9,20 @@ V06 完整继承 V05 的 Agent Loop、七个工具、Permission、Hooks、Todo �
 
 ## 目录与启动
 
+使用已经安装依赖的 `python`，进入版本目录后直接运行；不需要每次创建环境或安装依赖，缺包时先检查并向用户确认。
+
 在项目根目录准备共享 `.env`，然后：
 
 ```bash
 cd v06_state_reliability
-python3.12 -m pip install -r requirements.txt
-python3.12 -m pytest -q
-python3.12 agent.py
+python -m pytest -q
+python agent.py
 ```
 
 普通启动会生成 `state/<session_id>.json` 可恢复状态及 `logs/<session_id>.jsonl` 事件日志。恢复指定 Session：
 
 ```bash
-python3.12 agent.py --resume state/<session_id>.json
+python agent.py --resume state/<session_id>.json
 ```
 
 显式 resume 遇到损坏、截断、schema 不兼容或必需字段非法的状态时，会输出 `State Load Error`、写入 `state.load_failed` 并以退出码 3 结束。Runtime 不覆盖原状态，不静默创建空 Session，也不进入 Y/N 新建流程；需要新 Session 时应使用普通启动命令。

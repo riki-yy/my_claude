@@ -72,10 +72,11 @@ MODEL_ID=...
 
 运行：
 
+使用已经安装依赖的 `python`，进入版本目录后直接运行；不需要每次创建环境或安装依赖，缺包时先检查并向用户确认。
+
 ```bash
 cd v02_tool_runtime
-python3.12 -m pip install -r requirements.txt
-python3.12 agent.py
+python agent.py
 ```
 
 输入 `exit`、`quit`、空行或 EOF 结束 session。模型调用继续直接使用 Anthropic Python SDK 和 Messages API，不经过 Provider、Adapter 或自定义消息模型。
@@ -120,7 +121,7 @@ API 未返回的 cache 字段按 0 处理。该数值用于 Observability，帮�
 
 ```bash
 cd v02_tool_runtime
-python3.12 -m pytest -q
+python -m pytest -q
 ```
 
 pytest 使用脚本化 Fake Model，不读取根 `.env`，也不访问网络。测试覆盖：

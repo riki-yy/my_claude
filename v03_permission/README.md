@@ -65,10 +65,11 @@ JSONL 新增 `permission.allowed`、`permission.required` 和 `permission.denied
 
 所有版本共用根目录 `.env`。运行：
 
+使用已经安装依赖的 `python`，进入版本目录后直接运行；不需要每次创建环境或安装依赖，缺包时先检查并向用户确认。
+
 ```bash
 cd v03_permission
-python3.12 -m pip install -r requirements.txt
-python3.12 agent.py
+python agent.py
 ```
 
 输入 `exit`、`quit`、空行或 EOF 结束 session。
@@ -77,7 +78,7 @@ python3.12 agent.py
 
 ```bash
 cd v03_permission
-python3.12 -m pytest -q
+python -m pytest -q
 ```
 
 Fake Model 测试不读取 `.env`、不访问网络，覆盖 V02 全部 Runtime 行为，并新增：Rule 两层匹配、同一 bash 按参数产生 Deny/Ask/Allow、write_file/edit_file 按路径产生 Deny/Ask/Allow、Deny 优先级、Ask 批准/拒绝/空输入/EOF/Ctrl-C、只读 bash 与普通工作区写入无需确认、路径越界与敏感写入拒绝不执行、matcher 异常 fail closed、Permission Denied Tool Result、CLI/JSONL 事件，以及 Pipeline 不含具体工具比较分支的检查。
